@@ -1,0 +1,44 @@
+CREATE TABLE Venta(
+id_vta int,
+fecha_vta date,
+apellidos_cli varchar(100),
+nombres_cli varchar(100),
+sexo varchar(100),
+edad int4,
+pais_destino varchar(100),
+producto varchar(100),
+precio_vta int4,
+cant int4
+);
+
+CREATE EXTENSION IF NOT EXISTS file_fdw;
+
+CREATE SERVER IF NOT EXISTS csv_server
+FOREIGN DATA WRAPPER file_fdw;
+drop FOREIGN TABLE vDelgado
+--CREA UN TABLA FORANEA
+CREATE FOREIGN TABLE vDelgado(
+id_vta int,
+fecha_vta date,
+apellidos_cli varchar(100),
+nombres_cli varchar(100),
+sexo varchar(10),
+edad int4,
+pais_destino varchar(100),
+producto varchar(100),
+precio_vta int4,
+cant int4
+) SERVER csv_server
+OPTIONS (
+filename 'C:/Program Files/PostgreSQL/16/data/0_DataOrigen_2.csv',
+format 'csv',
+delimiter ';',
+header 'true',
+encoding 'LATIN1'
+);
+
+select * into venta
+from vDelgado;
+
+
+CREATE TABLE DIM_TIEMPO (KeyTiempo SERIAL NOT NULL, Fecha date NOT NULL Unique, Mes int4 NOT NULL, Temporada varchar(30) NOT NULL, Año int4 NOT NULL, PRIMARY KEY (KeyTiempo));

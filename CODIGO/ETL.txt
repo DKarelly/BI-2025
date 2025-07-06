@@ -1,0 +1,451 @@
+----------------------------------------------------------------------------
+----------------------------------------------------------------------------
+-------------ESTABLECER LA CONEXION DEL DM HACIA EL ORIGEN------------------
+
+--Paso 1: Crear la extensión postgres_fdw (Foreign Data Wrapper)
+CREATE EXTENSION IF NOT EXISTS postgres_fdw;
+
+--Paso 2: Crear un servidor remoto
+
+DROP SERVER IF EXISTS conexionOrigen CASCADE;
+CREATE SERVER conexionOrigen FOREIGN DATA WRAPPER postgres_fdw
+OPTIONS (host 'localhost', dbname 'BD_BI', port '5432'); --PUEDES MODIFICAR EL NOMBRE DE LA BD
+
+--Paso 3: Crear un mapeo de usuario
+DROP USER MAPPING IF EXISTS FOR postgres SERVER conexionOrigen;
+
+CREATE USER  MAPPING FOR postgres SERVER conexionOrigen
+OPTIONS (user 'postgres', password '1'); --PG
+	
+--Paso 4: Crear un ESQUEMA  -> ESTE PUEDE CAMBIAR
+
+DROP SCHEMA IF EXISTS garcia CASCADE;
+
+CREATE SCHEMA garcia;
+	
+--Paso 5: Importar el esquema externo(public) hacia el esquema creado   
+--Se conecta a todas las tablas desde el esquema publico.  
+IMPORT FOREIGN SCHEMA public 
+FROM SERVER conexionOrigen 
+INTO garcia;
+
+select * from garcia.venta;
+----------------------------------------------------------------------------
+----------------------------------------------------------------------------
+---------------------------TRANSFORMACION-----------------------------------
+CREATE OR REPLACE FUNCTION fn_TransformarSexo(p_sexo TEXT)
+RETURNS CHAR(1) AS
+$$
+DECLARE
+    resultado CHAR(1);
+BEGIN
+    -- Si el valor no es nulo y coincide con male/female
+    IF p_sexo IS NOT NULL THEN
+        IF lower(p_sexo) = 'male' THEN
+            RETURN 'M';
+        ELSIF lower(p_sexo) = 'female' THEN
+            RETURN 'F';
+        END IF;
+    END IF;
+
+    -- Si es nulo o no coincide, buscar la moda
+    SELECT LEFT(UPPER(mode() WITHIN GROUP (ORDER BY sexo)), 1)
+    INTO resultado
+    FROM garcia.venta
+    WHERE lower(sexo) IN ('male', 'female');
+
+    IF resultado IS NULL THEN
+        RETURN 'S'; -- Sin información
+    END IF;
+
+    RETURN resultado;
+END;
+$$ LANGUAGE plpgsql;
+
+--SELECT fn_TransformarSexo(null);
+--SELECT fn_TransformarSexo('Female'); 
+--SELECT fn_TransformarSexo('Male');
+------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION fn_obtener_temporada(fecha_input DATE)
+RETURNS TEXT AS $$
+DECLARE
+    dia INTEGER := EXTRACT(DAY FROM fecha_input);
+    mes INTEGER := EXTRACT(MONTH FROM fecha_input);
+BEGIN
+    IF fecha_input IS NULL THEN
+        RETURN 'Fecha inválida';
+    END IF;
+	-- Verano: 21/12 a 19/03
+    IF (mes = 12 AND dia >= 21) OR (mes = 1) OR (mes = 2) OR (mes = 3 AND dia <= 19) THEN
+        RETURN 'Verano';
+    -- Otoño: 20/03 a 20/06
+    ELSIF (mes = 3 AND dia >= 20) OR (mes = 4) OR (mes = 5) OR (mes = 6 AND dia <= 20) THEN
+        RETURN 'Otoño';
+    -- Invierno: 21/06 a 22/09
+    ELSIF (mes = 6 AND dia >= 21) OR (mes = 7) OR (mes = 8) OR (mes = 9 AND dia <= 22) THEN
+        RETURN 'Invierno';
+    -- Primavera: 23/09 a 20/12
+    ELSE
+        RETURN 'Primavera';
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+--SELECT fn_obtener_temporada(NULL);          -- 'Fecha inválida'
+--SELECT fn_obtener_temporada('24-09-2024');
+
+-----------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION fn_calcular_edad(f_nacimiento DATE, fecha_actual DATE)
+RETURNS INTEGER AS $$
+DECLARE
+    edad_resultado INTEGER;
+BEGIN
+    -- Si alguna de las fechas es NULL, se retorna la mediana de las edades
+    IF f_nacimiento IS NULL OR fecha_actual IS NULL THEN
+        SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (
+                   ORDER BY DATE_PART('year', AGE(fecha_actual, c.fecha_nacimiento))::INT)
+        INTO edad_resultado
+        FROM cliente c
+        WHERE c.fecha_nacimiento IS NOT NULL;
+
+        RETURN edad_resultado;
+    END IF;
+
+    -- Calcular la edad normalmente
+    RETURN DATE_PART('year', AGE(fecha_actual, f_nacimiento))::INT;
+END;
+$$ LANGUAGE plpgsql;
+
+--SELECT fn_calcular_edad('2005-03-05', CURRENT_DATE) AS EDAD;
+--SELECT fn_calcular_edad(NULL, CURRENT_DATE) AS EDAD;
+
+-----------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION fn_etapa_vida(edad_input INTEGER)
+RETURNS TEXT AS $$
+DECLARE
+    edad INTEGER;
+BEGIN
+    -- Si el valor es NULL, usar la función fn_calcular_edad con fecha de nacimiento NULL
+    IF edad_input IS NULL THEN
+        edad := fn_calcular_edad(NULL, CURRENT_DATE);
+    ELSE
+        edad := edad_input;
+    END IF;
+    -- Clasificar según etapa de vida
+    IF edad BETWEEN 0 AND 11 THEN
+        RETURN 'Niño';
+    ELSIF edad BETWEEN 12 AND 17 THEN
+        RETURN 'Adolescente';
+    ELSIF edad BETWEEN 18 AND 29 THEN
+        RETURN 'Joven';
+    ELSIF edad BETWEEN 30 AND 59 THEN
+        RETURN 'Adulto';
+    ELSIF edad >= 60 THEN
+        RETURN 'Adulto Mayor';
+    ELSE
+        RETURN 'Edad inválida';
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+--SELECT fn_etapa_vida(20) AS Etapa_vida;
+--SELECT fn_etapa_vida(null) AS Etapa_vida;
+
+-----------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION fn_rango_edad(edad_input INTEGER)
+RETURNS TEXT AS $$
+DECLARE
+    edad INTEGER;
+BEGIN
+    -- Si es NULL, calcular la mediana
+    IF edad_input IS NULL THEN
+        SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (
+                   ORDER BY DATE_PART('year', AGE(CURRENT_DATE, em.birth_date))::INT)
+        INTO edad
+        FROM obdnor.employees em
+        WHERE em.birth_date IS NOT NULL;
+    ELSE
+        edad := edad_input;
+    END IF;
+
+    -- Clasificar por rango según etapas de vida
+    IF edad BETWEEN 0 AND 11 THEN
+        RETURN '0-11';
+    ELSIF edad BETWEEN 12 AND 17 THEN
+        RETURN '12-17';
+    ELSIF edad BETWEEN 18 AND 29 THEN
+        RETURN '18-29';
+    ELSIF edad BETWEEN 30 AND 59 THEN
+        RETURN '30-59';
+    ELSIF edad >= 60 THEN
+        RETURN '60+';
+    ELSE
+        RETURN 'Edad inválida';
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+-----------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION fn_determinarTurno(hora_input TIME)
+RETURNS TEXT AS $$
+BEGIN
+    IF hora_input IS NULL THEN
+        RETURN 'Hora inválida';
+    ELSIF hora_input BETWEEN TIME '00:00:00' AND TIME '06:59:59' THEN
+        RETURN 'MADRUGADA';
+    ELSIF hora_input BETWEEN TIME '07:00:00' AND TIME '12:59:59' THEN
+        RETURN 'MAÑANA';
+    ELSIF hora_input BETWEEN TIME '13:00:00' AND TIME '18:59:59' THEN
+        RETURN 'TARDE';
+    ELSIF hora_input BETWEEN TIME '19:00:00' AND TIME '23:59:59' THEN
+        RETURN 'NOCHE';
+    ELSE
+        RETURN 'Hora inválida';
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+--SELECT fn_determinarTurno('02:30:00') AS TURNO;
+
+-----------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION fn_obtener_mes(fecha DATE)
+RETURNS INT AS $$
+BEGIN
+    RETURN EXTRACT(MONTH FROM fecha)::INT;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION fn_obtener_año(fecha DATE)
+RETURNS INT AS $$
+BEGIN
+    RETURN EXTRACT(YEAR FROM fecha)::INT;
+END;
+$$ LANGUAGE plpgsql;
+
+
+
+-----------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE proc_dim_cliente()
+AS $$
+BEGIN
+    BEGIN
+        INSERT INTO DIM_CLIENTE (Cliente, sexo)
+        SELECT DISTINCT ON (cliente_normalizado)
+            cliente_normalizado,
+            public.fn_transformarsexo(VA.sexo)
+        FROM (
+            SELECT
+                VA.*,
+                INITCAP(TRIM(LOWER(CONCAT(VA.apellidos_cli, ' ', VA.nombres_cli)))) AS cliente_normalizado
+            FROM garcia.venta VA
+        ) VA
+        LEFT JOIN DIM_CLIENTE dim 
+            ON INITCAP(TRIM(LOWER(CONCAT(VA.apellidos_cli, ' ', VA.nombres_cli)))) = INITCAP(TRIM(LOWER(dim.Cliente)))
+        WHERE dim.Cliente IS NULL;
+
+    EXCEPTION
+        WHEN OTHERS THEN
+            RAISE NOTICE 'Error al ejecutar proc_dim_cliente: %', SQLERRM;
+            INSERT INTO error_log (proceso_nombre, origen_tabla, destino_tabla, pk_origen, error_mensaje, error_codigo)
+            VALUES (
+                'proc_dim_cliente',
+                'garcia.venta',
+                'DIM_CLIENTE',
+                NULL,
+                SQLERRM,
+                SQLSTATE);
+    END;
+END;
+$$ LANGUAGE plpgsql;
+
+--call proc_dim_cliente();
+--select * from DIM_CLIENTE;
+
+------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------
+
+CREATE OR REPLACE PROCEDURE proc_dim_tiempo()
+AS
+$$
+BEGIN
+    INSERT INTO DIM_TIEMPO (Fecha, Mes, Temporada, Año)
+    SELECT DISTINCT
+        VA.fecha_vta,
+        fn_obtener_mes(VA.fecha_vta) AS Mes,
+		fn_obtener_temporada(VA.fecha_vta) AS temporada,
+        fn_obtener_año(VA.fecha_vta) AS Año
+    FROM garcia.venta VA
+    LEFT JOIN dim_tiempo dim ON DATE(VA.fecha_vta) = dim.fecha
+    WHERE dim.KeyTiempo IS NULL;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE NOTICE 'Error al ejecutar proc_dim_tiempo: %', SQLERRM;
+        BEGIN
+            INSERT INTO error_log (proceso_nombre,origen_tabla, destino_tabla, pk_origen,error_mensaje,error_codigo)
+            VALUES (
+                'proc_dim_tiempo',
+                'inscripcion',
+                'dim_tiempo',
+                NULL,
+                SQLERRM,
+                SQLSTATE
+            );
+        EXCEPTION
+            WHEN OTHERS THEN
+                RAISE NOTICE 'No se pudo registrar el error en error_log: %', SQLERRM;
+        END;
+END;
+$$ LANGUAGE plpgsql;
+
+--call proc_dim_tiempo();
+--select * from DIM_TIEMPO;
+
+------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------
+
+CREATE OR REPLACE PROCEDURE proc_dim_producto()
+AS
+$$
+BEGIN
+    INSERT INTO DIM_PRODUCTO (Producto)
+    SELECT DISTINCT
+        VA.producto
+    FROM garcia.venta VA
+    LEFT JOIN DIM_PRODUCTO dim ON VA.producto = dim.producto
+    WHERE dim.KeyProducto IS NULL;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE NOTICE 'Error al ejecutar proc_dim_tiempo: %', SQLERRM;
+        BEGIN
+            INSERT INTO error_log (proceso_nombre,origen_tabla, destino_tabla, pk_origen,error_mensaje,error_codigo)
+            VALUES (
+                'proc_dim_tiempo',
+                'inscripcion',
+                'dim_tiempo',
+                NULL,
+                SQLERRM,
+                SQLSTATE
+            );
+        EXCEPTION
+            WHEN OTHERS THEN
+                RAISE NOTICE 'No se pudo registrar el error en error_log: %', SQLERRM;
+        END;
+END;
+$$ LANGUAGE plpgsql;
+
+--call proc_dim_producto();
+--select * from DIM_PRODUCTO;
+
+------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------
+
+CREATE OR REPLACE PROCEDURE proc_dim_destino()
+AS
+$$
+BEGIN
+    INSERT INTO DIM_DESTINO (Ciudad)
+    SELECT DISTINCT
+        VA.pais_destino
+    FROM garcia.venta VA
+    LEFT JOIN DIM_DESTINO dim ON VA.pais_destino = dim.Ciudad
+    WHERE dim.KeyDestino IS NULL;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE NOTICE 'Error al ejecutar proc_dim_tiempo: %', SQLERRM;
+        BEGIN
+            INSERT INTO error_log (proceso_nombre,origen_tabla, destino_tabla, pk_origen,error_mensaje,error_codigo)
+            VALUES (
+                'proc_dim_tiempo',
+                'inscripcion',
+                'dim_tiempo',
+                NULL,
+                SQLERRM,
+                SQLSTATE
+            );
+        EXCEPTION
+            WHEN OTHERS THEN
+                RAISE NOTICE 'No se pudo registrar el error en error_log: %', SQLERRM;
+        END;
+END;
+$$ LANGUAGE plpgsql;
+
+--call proc_dim_destino();
+--select * from DIM_DESTINO;
+
+------------------------------------------------------------------------------------------------
+------------------------------------------------------------------------------------------------
+
+CREATE OR REPLACE PROCEDURE proc_HECHO_VENTA()
+AS
+$$
+BEGIN
+    INSERT INTO HECHO_VENTA (IdVenta, KeyCliente, KeyTiempo, KeyProducto, KeyDestino, Precio, Cantidad, SubTotal)
+    SELECT 
+        VA.id_vta,
+        CLI.KeyCliente,
+        TIE.KeyTiempo,
+        PRO.KeyProducto,
+        DES.KeyDestino,
+		VA.precio_vta,
+		Va.cant,
+		(VA.precio_vta * Va.cant) as SubTotal
+    FROM garcia.venta VA
+
+    -- Dimensiones
+    INNER JOIN DIM_TIEMPO TIE 		ON DATE(VA.fecha_vta) = TIE.fecha 
+    INNER JOIN DIM_CLIENTE CLI  	ON INITCAP(TRIM(LOWER(CONCAT(VA.apellidos_cli, ' ', VA.nombres_cli)))) = CLI.Cliente
+    INNER JOIN DIM_PRODUCTO PRO   	ON VA.producto = PRO.Producto
+    INNER JOIN DIM_DESTINO DES  	ON VA.pais_destino = DES.Ciudad
+
+    -- Verifica que no se haya insertado aún
+    LEFT JOIN HECHO_VENTA HINS 
+        ON VA.id_vta = HINS.IdVenta
+    WHERE HINS.IdVenta IS NULL;
+END;
+$$
+LANGUAGE plpgsql;
+
+--call proc_HECHO_VENTA();
+--select * from HECHO_VENTA;
+
+create or replace procedure proc_etl()
+as 
+$$
+begin
+call proc_dim_cliente();
+call proc_dim_tiempo();
+call proc_dim_producto();
+call proc_dim_destino();
+call proc_HECHO_VENTA();
+end;
+$$
+language 'plpgsql';
+
+
+call proc_etl();
+
+
+
+
+
+
+
+
