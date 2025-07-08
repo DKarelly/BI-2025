@@ -1,0 +1,9 @@
+create table Meta_vtas
+(
+año integer primary key,
+meta numeric(9,2) not null	
+);
+
+Insert into meta_vtas (año, meta) values(1996, 300000);
+Insert into meta_vtas (año, meta) values(1997, 800000);
+Insert into meta_vtas (año, meta) values(1998, 1000000);
