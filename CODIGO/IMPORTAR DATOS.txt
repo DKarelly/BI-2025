@@ -41,4 +41,7 @@ select * into venta
 from vDelgado;
 
 
+--csv delimitado por comas
+
+
 CREATE TABLE DIM_TIEMPO (KeyTiempo SERIAL NOT NULL, Fecha date NOT NULL Unique, Mes int4 NOT NULL, Temporada varchar(30) NOT NULL, Año int4 NOT NULL, PRIMARY KEY (KeyTiempo));
